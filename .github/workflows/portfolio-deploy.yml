@@ -1,0 +1,164 @@
+name: Portfolio CI and deploy
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Reviewed main revision to promote
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  validate:
+    if: >-
+      github.repository_id == '1262347534' &&
+      github.actor == 'bazterpro' &&
+      github.triggering_actor == 'bazterpro' &&
+      (github.repository == 'bazterpro/portfolio' ||
+       (github.repository == 'BAZTER-PRO/portfolio' && github.event.repository.private)) &&
+      ((github.event_name == 'pull_request' &&
+        github.event.pull_request.head.repo.id == 1262347534 &&
+        github.event.pull_request.user.login == 'bazterpro') ||
+       (github.ref == 'refs/heads/main' &&
+        ((github.event_name == 'push' && !github.event.deleted) ||
+         (github.event_name == 'workflow_dispatch' && inputs.expected_sha == github.sha))))
+    runs-on: [self-hosted, Linux, X64, "${{ github.repository_owner == 'BAZTER-PRO' && 'bazter-org-ci' || 'bazter-debian13-vm' }}"]
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      revision: ${{ steps.assets.outputs.revision }}
+    steps:
+      - name: Validate the exact public HTML and PNG
+        id: assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          api="/repos/$GITHUB_REPOSITORY"
+          tree=$(gh api "$api/git/trees/$SOURCE_SHA?recursive=1")
+          jq -e '.truncated == false' <<< "$tree" >/dev/null
+          scratch=$(mktemp -d "$RUNNER_TEMP/portfolio-assets.XXXXXXXX")
+          trap 'rm -rf -- "$scratch"' EXIT
+
+          read_asset() {
+            local path="$1" target="$2" blob
+            blob=$(jq -er --arg path "$path" '
+              .tree[] | select(.path == $path and .type == "blob" and .mode == "100644") | .sha
+            ' <<< "$tree")
+            [[ "$blob" =~ ^[0-9a-f]{40}$ ]]
+            gh api -H 'Accept: application/vnd.github.raw+json' "$api/git/blobs/$blob" > "$target"
+            [[ "$(git hash-object --no-filters "$target")" == "$blob" ]]
+          }
+
+          read_asset index.html "$scratch/index.html"
+          read_asset docs/bazter-en-home.png "$scratch/preview.png"
+
+          python3 - "$scratch" <<'PY'
+          from html.parser import HTMLParser
+          from pathlib import Path
+          import struct
+          import sys
+          import zlib
+
+          class Portfolio(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.tags = set()
+                  self.preview = False
+
+              def handle_starttag(self, tag, attrs):
+                  self.tags.add(tag)
+                  if tag == "img" and dict(attrs).get("src") == "docs/bazter-en-home.png":
+                      self.preview = True
+
+          root = Path(sys.argv[1])
+          document = Portfolio()
+          document.feed((root / "index.html").read_text(encoding="utf-8"))
+          document.close()
+          if not {"html", "title", "body"} <= document.tags or not document.preview:
+              raise SystemExit("Portfolio HTML must declare its page and link the public preview")
+
+          png = (root / "preview.png").read_bytes()
+          if not png.startswith(b"\x89PNG\r\n\x1a\n"):
+              raise SystemExit("Portfolio preview does not have a PNG signature")
+          offset = 8
+          tags = []
+          while offset + 12 <= len(png):
+              length, tag = struct.unpack_from("!I4s", png, offset)
+              end = offset + 12 + length
+              if end > len(png) or zlib.crc32(png[offset + 4:end - 4]) != struct.unpack_from("!I", png, end - 4)[0]:
+                  raise SystemExit("Portfolio preview has a corrupt PNG chunk")
+              tags.append(tag)
+              offset = end
+              if tag == b"IEND":
+                  break
+          if offset != len(png) or not tags or tags[0] != b"IHDR" or b"IDAT" not in tags or tags[-1] != b"IEND":
+              raise SystemExit("Portfolio preview is incomplete")
+          PY
+          printf 'revision=%s\n' "$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+
+  promote:
+    if: github.event_name != 'pull_request'
+    needs: validate
+    runs-on: [self-hosted, Linux, X64, "${{ github.repository_owner == 'BAZTER-PRO' && 'bazter-org-ci' || 'bazter-debian13-vm' }}"]
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: read
+    concurrency:
+      group: portfolio-production-promotion
+      cancel-in-progress: false
+    steps:
+      - name: Promote only a reviewed and verified main revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVISION: ${{ needs.validate.outputs.revision }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$REVISION" =~ ^[0-9a-f]{40}$ && "$REVISION" == "$GITHUB_SHA" ]]
+          api="/repos/$GITHUB_REPOSITORY"
+          branch="/git/ref/heads/main"
+          current=$(gh api "$api$branch" --jq .object.sha)
+          if [[ "$current" != "$REVISION" ]]; then
+            echo 'Main has advanced beyond this validated revision.'
+            exit 0
+          fi
+          merged_pr=$(gh api --paginate "$api/commits/$REVISION/pulls?per_page=100" |
+            jq -esc --arg sha "$REVISION" '
+              first(.[][] | select(.merged_at and .merge_commit_sha == $sha and
+                .base.ref == "main" and .base.repo.id == 1262347534 and
+                .head.repo.id == 1262347534 and .user.login == "bazterpro")) |
+              {number, head: .head.sha}
+            ')
+          pr=$(jq -er '.number' <<< "$merged_pr")
+          head=$(jq -er '.head' <<< "$merged_pr")
+          [[ "$pr" =~ ^[1-9][0-9]*$ && "$head" =~ ^[0-9a-f]{40}$ ]]
+          gh api --paginate "$api/pulls/$pr/reviews?per_page=100" |
+            jq -es --arg head "$head" '
+              [ .[][] | select(.user.login == "github-actions[bot]" and .commit_id == $head and
+                (.state == "APPROVED" or .state == "DISMISSED")) ] | last | .state == "APPROVED"
+            ' >/dev/null
+          [[ "$(gh api "$api$branch" --jq .object.sha)" == "$REVISION" ]]
+
+          production=refs/heads/deploy/production
+          previous=$(gh api "$api/git/matching-refs/heads/deploy/production" \
+            --jq '.[] | select(.ref == "refs/heads/deploy/production") | .object.sha')
+          if [[ -z "$previous" ]]; then
+            gh api --silent --method POST "$api/git/refs" --raw-field ref="$production" --raw-field sha="$REVISION"
+          elif [[ "$previous" != "$REVISION" ]]; then
+            gh api --silent --method PATCH "$api/git/refs/heads/deploy/production" \
+              --raw-field sha="$REVISION" --field force=false
+          fi
+          [[ "$(gh api "$api/git/ref/heads/deploy/production" --jq .object.sha)" == "$REVISION" ]]
+          printf 'Promoted %s for [portfolio.bazter.pro](https://portfolio.bazter.pro/).\n' "$REVISION" >> "$GITHUB_STEP_SUMMARY"
