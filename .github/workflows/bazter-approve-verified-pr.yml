@@ -1,0 +1,46 @@
+name: Approve centrally verified pull request
+
+on:
+  workflow_dispatch:
+    inputs:
+      pull_request:
+        description: Pull request number
+        required: true
+        type: string
+      head_sha:
+        description: Verified pull request head
+        required: true
+        type: string
+      base_sha:
+        description: Default branch revision tested with the pull request
+        required: true
+        type: string
+
+permissions:
+  pull-requests: write
+
+jobs:
+  approve:
+    if: ${{ github.repository_owner == 'bazterpro' && github.actor == github.repository_owner && github.ref_name == github.event.repository.default_branch }}
+    runs-on: [self-hosted, Linux, X64, bazter-debian13-vm]
+    timeout-minutes: 5
+    steps:
+      - name: Approve the exact owner-authored revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pull_request }}
+          HEAD_SHA: ${{ inputs.head_sha }}
+          BASE_SHA: ${{ inputs.base_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$PR" =~ ^[1-9][0-9]*$ ]]
+          [[ "$HEAD_SHA" =~ ^[a-f0-9]{40}$ && "$BASE_SHA" =~ ^[a-f0-9]{40}$ ]]
+          endpoint="repos/$GITHUB_REPOSITORY/pulls/$PR"
+          [[ "$(gh api "$endpoint" --jq '.head.sha')" == "$HEAD_SHA" ]]
+          [[ "$(gh api "$endpoint" --jq '.base.sha')" == "$BASE_SHA" ]]
+          [[ "$(gh api "$endpoint" --jq '.base.ref')" == "$GITHUB_REF_NAME" ]]
+          [[ "$(gh api "$endpoint" --jq '.head.repo.full_name')" == "$GITHUB_REPOSITORY" ]]
+          [[ "$(gh api "$endpoint" --jq '.user.login')" == "$GITHUB_REPOSITORY_OWNER" ]]
+          [[ "$(gh api "$endpoint" --jq '.draft or .state != "open"')" == false ]]
+          gh api "$endpoint/reviews" --method POST -f event=APPROVE -f commit_id="$HEAD_SHA" >/dev/null
