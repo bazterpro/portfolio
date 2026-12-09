@@ -9,8 +9,14 @@ permissions:
 
 jobs:
   request:
-    if: ${{ !github.event.deleted && github.repository_owner == 'bazterpro' }}
-    runs-on: ubuntu-latest
+    if: >-
+      !github.event.deleted &&
+      github.repository_id == '1262347534' &&
+      github.actor == 'bazterpro' &&
+      github.triggering_actor == 'bazterpro' &&
+      (github.repository == 'bazterpro/portfolio' ||
+       (github.repository == 'BAZTER-PRO/portfolio' && github.event.repository.private))
+    runs-on: [self-hosted, Linux, X64, "${{ github.repository_owner == 'BAZTER-PRO' && 'bazter-org-ci' || 'bazter-debian13-vm' }}"]
     timeout-minutes: 3
     steps:
       - name: Sign build request

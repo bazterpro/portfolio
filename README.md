@@ -56,4 +56,8 @@ Client communication, SEO execution, audits, content planning, and coordination 
 
 ---
 
-© BAZTER PRO. This repository is a public project overview and marketing page for [bazter.pro](https://bazter.pro/).
+© BAZTER PRO. This repository powers the [public portfolio](https://portfolio.bazter.pro/) for [bazter.pro](https://bazter.pro/).
+
+## Deployment
+
+GitHub Actions verifies `index.html` and `docs/bazter-en-home.png` at the reviewed revision. After an independently approved pull request merges to `main`, the workflow advances `deploy/production`. The portfolio host publishes those two files from that branch.

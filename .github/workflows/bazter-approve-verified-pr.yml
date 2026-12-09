@@ -21,8 +21,8 @@ permissions:
 
 jobs:
   approve:
-    if: ${{ github.repository_owner == 'bazterpro' && github.actor == github.repository_owner && github.ref_name == github.event.repository.default_branch }}
-    runs-on: [self-hosted, Linux, X64, bazter-debian13-vm]
+    if: ${{ (github.repository_owner == 'bazterpro' || github.repository_owner == 'BAZTER-PRO') && github.actor == 'bazterpro' && github.ref_name == github.event.repository.default_branch }}
+    runs-on: [self-hosted, Linux, X64, "${{ github.repository_owner == 'BAZTER-PRO' && 'bazter-org-ci' || 'bazter-debian13-vm' }}"]
     timeout-minutes: 5
     steps:
       - name: Approve the exact owner-authored revision
@@ -41,6 +41,6 @@ jobs:
           [[ "$(gh api "$endpoint" --jq '.base.sha')" == "$BASE_SHA" ]]
           [[ "$(gh api "$endpoint" --jq '.base.ref')" == "$GITHUB_REF_NAME" ]]
           [[ "$(gh api "$endpoint" --jq '.head.repo.full_name')" == "$GITHUB_REPOSITORY" ]]
-          [[ "$(gh api "$endpoint" --jq '.user.login')" == "$GITHUB_REPOSITORY_OWNER" ]]
+          [[ "$(gh api "$endpoint" --jq '.user.login')" == bazterpro ]]
           [[ "$(gh api "$endpoint" --jq '.draft or .state != "open"')" == false ]]
           gh api "$endpoint/reviews" --method POST -f event=APPROVE -f commit_id="$HEAD_SHA" >/dev/null
