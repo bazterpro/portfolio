@@ -151,14 +151,14 @@ jobs:
             ' >/dev/null
           [[ "$(gh api "$api$branch" --jq .object.sha)" == "$REVISION" ]]
 
-          production=refs/heads/deploy/production
-          previous=$(gh api "$api/git/matching-refs/heads/deploy/production" \
-            --jq '.[] | select(.ref == "refs/heads/deploy/production") | .object.sha')
+          tag="portfolio-production/$REVISION"
+          production="refs/tags/$tag"
+          previous=$(gh api "$api/git/matching-refs/tags/$tag" |
+            jq -r --arg ref "$production" '.[] | select(.ref == $ref) | .object.sha')
           if [[ -z "$previous" ]]; then
             gh api --silent --method POST "$api/git/refs" --raw-field ref="$production" --raw-field sha="$REVISION"
-          elif [[ "$previous" != "$REVISION" ]]; then
-            gh api --silent --method PATCH "$api/git/refs/heads/deploy/production" \
-              --raw-field sha="$REVISION" --field force=false
+          else
+            [[ "$previous" == "$REVISION" ]]
           fi
-          [[ "$(gh api "$api/git/ref/heads/deploy/production" --jq .object.sha)" == "$REVISION" ]]
+          [[ "$(gh api "$api/git/ref/tags/$tag" --jq .object.sha)" == "$REVISION" ]]
           printf 'Promoted %s for [portfolio.bazter.pro](https://portfolio.bazter.pro/).\n' "$REVISION" >> "$GITHUB_STEP_SUMMARY"

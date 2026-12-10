@@ -10,7 +10,7 @@
 
 ![BAZTER PRO — English homepage](docs/bazter-en-home.png)
 
-*Screenshot: [bazter.pro/en](https://bazter.pro/en/) — June 2026*
+*Screenshot: [bazter.pro/en](https://bazter.pro/en/) — 10 December 2026*
 
 ## What we do
 
@@ -60,4 +60,4 @@ Client communication, SEO execution, audits, content planning, and coordination 
 
 ## Deployment
 
-GitHub Actions verifies `index.html` and `docs/bazter-en-home.png` at the reviewed revision. After an independently approved pull request merges to `main`, the workflow advances `deploy/production`. The portfolio host publishes those two files from that branch.
+After an approved pull request merges to `main`, GitHub Actions verifies `index.html` and `docs/bazter-en-home.png` at the exact merge commit and tags it for production. The portfolio host publishes both files from `main` once that commit has its production tag.
