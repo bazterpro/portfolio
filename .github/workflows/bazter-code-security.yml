@@ -1,0 +1,105 @@
+name: BAZTER code security
+
+'on':
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      hosted_fallback:
+        description: Use GitHub-hosted Linux if BAZTER runners are unavailable
+        type: boolean
+        default: false
+  schedule:
+    - cron: '18 2 * * 2'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bazter-code-security-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  scan:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    name: scan (${{ matrix.scanner }})
+    runs-on: ${{ fromJSON((inputs.hosted_fallback || true) && '"ubuntu-24.04"' || '["self-hosted","Linux","X64","bazter-org-ci","debian-13"]') }}
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        scanner: [semgrep, gitleaks]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: ${{ matrix.scanner == 'gitleaks' && '0' || '1' }}
+          persist-credentials: false
+      - name: Scan source and publish counters only
+        shell: bash
+        env:
+          SCANNER: ${{ matrix.scanner }}
+        run: |
+          set -euo pipefail
+          scratch=$(mktemp -d "$RUNNER_TEMP/bazter-code-security.XXXXXXXX")
+          trap 'rm -rf -- "$scratch"' EXIT
+          run=(
+            docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges
+            --user "$(id -u):$(id -g)" --pids-limit 256 --cpus 2 --memory 3584m
+            --tmpfs /tmp:rw,nosuid,nodev,size=256m -e HOME=/tmp
+            -v "$GITHUB_WORKSPACE:/scan:ro" -v "$scratch:/out" -w /scan
+          )
+          case "$SCANNER" in
+            semgrep)
+              # Fetch the public registry rules before mounting the private source.
+              curl --proto '=https' --proto-redir '=https' --fail --silent --show-error \
+                --location --retry 2 --max-time 45 --max-filesize 12000000 \
+                https://semgrep.dev/c/p/default -o "$scratch/rules.yml"
+              "${run[@]}" --entrypoint semgrep docker.io/semgrep/semgrep@sha256:2408c330d17e5454690bb878ecbe48161ca20dca131c763128f0dc4b01e27d40 \
+                scan --config /out/rules.yml --metrics off --disable-version-check --jobs 2 \
+                --timeout 15 --max-target-bytes 2000000 --json --output /out/results.json . \
+                >"$scratch/scanner.log" 2>&1 || { printf '%s\n' 'Semgrep failed to complete' >&2; exit 1; }
+              ;;
+            gitleaks)
+              printf '[extend]\nuseDefault = true\n' > "$scratch/gitleaks.toml"
+              history=(--log-opts=HEAD)
+              if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
+                base=$(jq -er '.pull_request.base.sha | select(test("^[a-f0-9]{40}$"))' "$GITHUB_EVENT_PATH")
+                history=("--log-opts=$base..HEAD")
+              fi
+              status=0
+              "${run[@]}" ghcr.io/gitleaks/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+                git --config /out/gitleaks.toml --ignore-gitleaks-allow --redact=100 --no-banner --log-level warn \
+                --report-format json --report-path /out/results.json --exit-code 10 "${history[@]}" /scan \
+                >"$scratch/scanner.log" 2>&1 || status=$?
+              [[ "$status" == 0 || "$status" == 10 ]] || { printf '%s\n' 'Gitleaks failed to complete' >&2; exit 1; }
+              ;;
+            *) exit 2 ;;
+          esac
+          result=$(python3 - "$SCANNER" "$scratch/results.json" <<'PY'
+          import collections
+          import json
+          import pathlib
+          import sys
+
+          scanner, filename = sys.argv[1:]
+          path = pathlib.Path(filename)
+          if path.stat().st_size > 64 * 1024 * 1024:
+              raise SystemExit("Scanner JSON exceeds the allowed size")
+          report = json.loads(path.read_bytes())
+          if scanner == "semgrep":
+              results = report["results"]
+              severity = collections.Counter(item.get("extra", {}).get("severity", "").lower() for item in results)
+              counts = {level: severity[level] for level in ("error", "warning", "info")}
+              counts["other"] = len(results) - sum(counts.values())
+              counts["scan_errors"] = len(report.get("errors", ()))
+          else:
+              if report is not None and not isinstance(report, list):
+                  raise SystemExit("Unexpected Gitleaks report")
+              counts = {"secrets": len(report or [])}
+          print(json.dumps(counts, separators=(",", ":")))
+          PY
+          )
+          {
+            printf '### %s\n\n' "$SCANNER"
+            printf '\`%s\`\n' "$result"
+          } >> "$GITHUB_STEP_SUMMARY"
+          printf '::notice file=.github/workflows/bazter-code-security.yml,title=Bazter Security Scan::BAZTER_SECURITY_V1:%s:%s\n' "$SCANNER" "$result"
