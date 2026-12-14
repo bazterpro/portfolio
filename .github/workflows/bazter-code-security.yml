@@ -9,7 +9,8 @@ name: BAZTER code security
         type: boolean
         default: false
   schedule:
-    - cron: '18 2 * * 2'
+    - cron: '0 6 * * 5'
+      timezone: Europe/Kyiv
 
 permissions:
   contents: read
