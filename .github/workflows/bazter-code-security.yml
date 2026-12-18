@@ -3,11 +3,6 @@ name: BAZTER code security
 'on':
   pull_request:
   workflow_dispatch:
-    inputs:
-      hosted_fallback:
-        description: Use GitHub-hosted Linux if BAZTER runners are unavailable
-        type: boolean
-        default: false
   schedule:
     - cron: '0 6 * * 5'
       timezone: Europe/Kyiv
@@ -23,7 +18,7 @@ jobs:
   scan:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     name: scan (${{ matrix.scanner }})
-    runs-on: ${{ fromJSON((inputs.hosted_fallback || true) && '"ubuntu-24.04"' || '["self-hosted","Linux","X64","bazter-org-ci","debian-13"]') }}
+    runs-on: [self-hosted, Linux, X64, bazter-debian13-vm]
     timeout-minutes: 18
     strategy:
       fail-fast: false
