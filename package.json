@@ -1,0 +1,17 @@
+{
+  "name": "bazter-portfolio-quality",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "lint": "node scripts/prepare-quality.mjs && eslint generated-quality scripts tests vitest.config.mjs",
+    "test": "node scripts/prepare-quality.mjs && vitest run",
+    "test:coverage": "node scripts/prepare-quality.mjs && vitest run --coverage"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@vitest/coverage-istanbul": "5.1.2",
+    "eslint": "10.17.0",
+    "globals": "17.15.0",
+    "vitest": "5.1.2"
+  }
+}
