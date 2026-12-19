@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [main]
+    branches: [main, stage]
   workflow_dispatch:
     inputs:
       expected_sha:
@@ -25,7 +25,7 @@ jobs:
       ((github.event_name == 'pull_request' &&
         github.event.pull_request.head.repo.id == 1262347534 &&
         github.event.pull_request.user.login == 'bazterpro') ||
-       (github.ref == 'refs/heads/main' &&
+       ((github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stage') &&
         ((github.event_name == 'push' && !github.event.deleted) ||
          (github.event_name == 'workflow_dispatch' && inputs.expected_sha == github.sha))))
     runs-on: [self-hosted, Linux, X64, "${{ github.repository_owner == 'BAZTER-PRO' && 'bazter-org-ci' || 'bazter-debian13-vm' }}"]
@@ -35,6 +35,11 @@ jobs:
     outputs:
       revision: ${{ steps.assets.outputs.revision }}
     steps:
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        if: github.ref == 'refs/heads/stage'
+        with:
+          node-version: '24'
+          package-manager-cache: false
       - name: Validate the exact public HTML and PNG
         id: assets
         env:
@@ -105,10 +110,73 @@ jobs:
           if offset != len(png) or not tags or tags[0] != b"IHDR" or b"IDAT" not in tags or tags[-1] != b"IEND":
               raise SystemExit("Portfolio preview is incomplete")
           PY
+          if [[ "$GITHUB_REF" == refs/heads/stage ]]; then
+            mkdir -p "$RUNNER_TEMP/stage-proof"
+            npm install --prefix "$scratch" --ignore-scripts --no-audit --no-fund playwright-core@1.63.0
+            curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 -o "$scratch/chrome.zip" https://storage.googleapis.com/chrome-for-testing-public/153.0.8010.12/linux64/chrome-linux64.zip
+            unzip -q "$scratch/chrome.zip" -d "$scratch"
+            cat > "$scratch/prove.cjs" <<'JS'
+          const assert = require('node:assert/strict');
+          const fs = require('node:fs');
+          const { createServer } = require('node:http');
+          const { chromium } = require('/preview/node_modules/playwright-core');
+
+          (async () => {
+            const files = new Map([
+              ['/', ['text/html; charset=utf-8', '/preview/index.html']],
+              ['/docs/bazter-en-home.png', ['image/png', '/preview/preview.png']],
+            ]);
+            const server = createServer((req, res) => {
+              const file = files.get(req.url);
+              if (!file) return res.writeHead(404).end();
+              res.writeHead(200, { 'Content-Type': file[0] }).end(fs.readFileSync(file[1]));
+            });
+            await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+            const url = 'http://127.0.0.1:' + server.address().port;
+            let browser;
+            try {
+              browser = await chromium.launch({ executablePath: '/preview/chrome-linux64/chrome', args: ['--no-sandbox'] });
+              for (const [name, viewport] of [['desktop', { width: 1440, height: 900 }], ['mobile', { width: 390, height: 844 }]]) {
+                const page = await browser.newPage({ viewport });
+                const errors = [];
+                page.on('pageerror', error => errors.push(error.message));
+                await page.route('**/*', route => route.request().url().startsWith(url + '/') ? route.continue() : route.abort());
+                assert.equal((await page.goto(url + '/')).status(), 200);
+                assert(await page.getByRole('heading', {level: 1}).isVisible());
+                await page.waitForFunction(() => [...document.images].every(image => image.complete && image.naturalWidth > 0));
+                assert.deepEqual(errors, []);
+                assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+                await page.screenshot({ path: '/proof/' + name + '.png', fullPage: true, animations: 'disabled' });
+                await page.close();
+              }
+            } finally {
+              if (browser) await browser.close();
+              await new Promise(resolve => server.close(resolve));
+            }
+          })().catch(error => { console.error(error); process.exitCode = 1; });
+          JS
+            if command -v podman >/dev/null; then
+              engine=(podman run --userns=keep-id)
+            else
+              engine=(docker run --user "$(id -u):$(id -g)")
+            fi
+            "${engine[@]}" --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+              --tmpfs /tmp:rw,nosuid,nodev,size=256m -v "$scratch:/preview:ro" \
+              -v "$RUNNER_TEMP/stage-proof:/proof" \
+              mcr.microsoft.com/playwright@sha256:111dde95859f2c659291cb60e698f9048a8fc30b35b4ddb7c90f9cb5b73062d9 node /preview/prove.cjs
+          fi
           printf 'revision=%s\n' "$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+      - name: Upload dev desktop and mobile screenshots
+        if: github.ref == 'refs/heads/stage'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: dev-proof-${{ github.sha }}
+          path: ${{ runner.temp }}/stage-proof
+          if-no-files-found: error
+          retention-days: 14
 
   promote:
-    if: github.event_name != 'pull_request'
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: validate
     runs-on: [self-hosted, Linux, X64, "${{ github.repository_owner == 'BAZTER-PRO' && 'bazter-org-ci' || 'bazter-debian13-vm' }}"]
     timeout-minutes: 5

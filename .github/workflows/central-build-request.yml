@@ -2,7 +2,7 @@ name: Request central build
 
 on:
   push:
-    branches: ['**']
+    branches: ['**', '!stage']
 
 permissions:
   checks: write
