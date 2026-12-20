@@ -1,0 +1,106 @@
+name: Commit test policy
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  merge_group:
+permissions:
+  contents: read
+jobs:
+  policy:
+    name: Tests with changes
+    runs-on: [self-hosted, Linux, X64, bazter-debian13-vm, debian-13]
+    timeout-minutes: 15
+    steps:
+      - name: Require a trusted branch for self-hosted checks
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+        run: exit 1
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          sparse-checkout: .github/workflows
+          sparse-checkout-cone-mode: false
+      - shell: python3 {0}
+        env:
+          GH_READ: ${{ github.token }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          TIP: ${{ github.event.pull_request.head.sha || github.sha }}
+          DEFAULT: ${{ github.event.repository.default_branch }}
+          BASELINES: "873336a9d5833d73b853364cc8f3ea97a2804ac3 872f82c1191f64cb62b174643073693682293447"
+          DELETED: ${{ github.event.deleted }}
+        run: |
+          import base64, os, re, subprocess, sys
+
+          # Sparse checkout needs authenticated lazy reads of test blobs.
+          token = os.environ.pop("GH_READ", "")
+          if token:
+              auth = base64.b64encode(("x-access-token:" + token).encode()).decode()
+              os.environ.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="http.https://github.com/.extraheader",
+                                GIT_CONFIG_VALUE_0="AUTHORIZATION: basic " + auth)
+
+          def git(*args):
+              return subprocess.check_output(['git', *args]).decode('utf8', 'surrogateescape')
+
+          code = re.compile(r'\.(?:[cm]?[jt]sx?|vue|svelte|astro|html?|css|s[ac]ss|less|php\d*|pyw?|rb|java|kt[s]?|swift|m[m]?|go|rs|c[px]*|h[px]*|cs|fs|dart|scala|lua|sh|bash|ps1|psm1|sql|pl|r|exs?|tf|groovy|gradle|proto|graphql|sol|ejs|twig|erb|razor|cshtml|vb|bat|cmd|feature)$', re.I)
+          tests = re.compile(r'(^|/)(__tests__|tests?|specs?|Tests|androidTest|e2e|uitests?|integration_test)/|(^|[./_-])(tests?|specs?|e2e)([._-]|$)|(?:Test|Tests|Spec|IT)\.|\.feature$')
+
+          def has_test_delta(parent, tip, path):
+              patch = git('--literal-pathspecs', 'diff', '--no-ext-diff', '--no-textconv',
+                          '-U0', parent, tip, '--', path)
+              removed = {line[1:].strip() for line in patch.splitlines() if line.startswith('-')}
+              for line in patch.splitlines():
+                  if line.startswith('+') and not line.startswith('+++'):
+                      text = line[1:].strip()
+                      if text not in removed and re.search(r'\w', text) and not text.startswith(('#', '//', '/*', '*', '--')):
+                          return True
+              return False
+
+          def check(sha):
+              parents = git('show', '-s', '--format=%P', sha).split()
+              parent = parents[0] if parents else subprocess.check_output(
+                  ['git', 'hash-object', '-t', 'tree', '--stdin'], input=b'').decode().strip()
+              paths = set(git('diff', '--no-renames', '--name-only', '-z', parent, sha).split('\0'))
+              if len(parents) == 2:
+                  paths = set(git('show', '--remerge-diff', '--format=', '--name-only', '-z', sha).split('\0'))
+              elif len(parents) > 2:
+                  sys.exit('Review octopus merge separately')
+              source, candidates = [], []
+              for path in sorted(paths):
+                  if not code.search(path) and not re.search(r'(^|/)(Dockerfile|Makefile)(\.|$)|^\.github/workflows/.*\.ya?ml$', path):
+                      continue
+                  if tests.search(path) and code.search(path):
+                      candidates.append(path)
+                  else:
+                      source.append(path)
+              if source:
+                  renamed = git('diff', '--name-status', '-z', '-M', parent, sha).split('\0')
+                  while len(renamed) > 1:
+                      status, old = renamed.pop(0), renamed.pop(0)
+                      if status.startswith('R'):
+                          new = renamed.pop(0)
+                          if new in candidates:
+                              candidates.remove(new)
+              if source and not any(has_test_delta(parent, sha, p) for p in candidates):
+                  print(f'::error::{sha} needs a new or updated test in the same commit')
+                  print(ascii(source[:10]))
+                  return False
+              return True
+
+          if os.environ.get('DELETED') == 'true':
+              sys.exit(0)
+          base, tip = os.environ['BASE'], os.environ['TIP']
+          if not re.fullmatch('[0-9a-f]{40}', tip) or not re.fullmatch('[0-9a-f]{40}', base):
+              sys.exit('Invalid revision range')
+          if base == '0' * 40:
+              base = git('rev-parse', '--verify', 'refs/remotes/origin/' + os.environ['DEFAULT']).strip()
+              if base == tip and os.environ.get('GITHUB_REF_NAME') == os.environ['DEFAULT']:
+                  base = ''
+          exclude = ['^' + base] if base else []
+          for sha in os.environ.get('BASELINES', '').split():
+              if not re.fullmatch('[0-9a-f]{40}', sha):
+                  sys.exit('Invalid rollout SHA')
+              exclude.append('^' + sha)
+          commits = git('rev-list', '--reverse', tip, *exclude).split()
+          print('Checking', len(commits), 'commits')
+          sys.exit(int(not all([check(sha) for sha in commits])))
