@@ -51,6 +51,15 @@ class CommitPolicy(unittest.TestCase):
         self.commit({"x.ts": "export const x = 2", "x.test.ts": "expect(x).toBe(2)"})
         self.run_policy(True)
 
+    def test_private_runners(self):
+        folder = Path(__file__).resolve().parents[1] / "workflows"
+        for workflow in ['bazter-code-security.yml']:
+            config = (folder / workflow).read_text(encoding="utf-8")
+            self.assertIn("self-hosted", config)
+            for line in config.splitlines():
+                if line.strip().startswith(("runs-on:", "runner:")):
+                    self.assertTrue("self-hosted" in line or "matrix.runner" in line, line)
+
     def test_docs(self):
         self.commit({"docs/guide.md": "doc"})
         self.run_policy(True)
